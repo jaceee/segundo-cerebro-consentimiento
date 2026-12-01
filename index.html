@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Autorizar conector</title>
+<style>
+  :root { --fondo: #fff; --texto: #1a1a1a; --suave: #666; --borde: #d6d6d6; --acento: #1a1a1a; --error: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --fondo: #141414; --texto: #eee; --suave: #9a9a9a; --borde: #3a3a3a; --acento: #eee; --error: #f2b8b5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--fondo); color: var(--texto);
+         font: 16px/1.45 system-ui, sans-serif; }
+  main { width: 100%; max-width: 380px; }
+  h1 { font-size: 1.25rem; margin: 0 0 12px; }
+  p { margin: 0 0 12px; }
+  .suave { color: var(--suave); font-size: .9rem; }
+  .error { color: var(--error); }
+  label { display: block; margin: 0 0 12px; font-size: .9rem; }
+  input { display: block; width: 100%; margin-top: 4px; padding: 10px; font: inherit; color: inherit; background: transparent;
+          border: 1px solid var(--borde); border-radius: 8px; }
+  button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--acento); cursor: pointer;
+           background: var(--acento); color: var(--fondo); }
+  button.sec { background: transparent; color: var(--texto); border-color: var(--borde); }
+  button:disabled { opacity: .5; cursor: default; }
+  .fila { display: flex; gap: 8px; margin-top: 16px; }
+  ul { margin: 0 0 12px; padding-left: 20px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <p id="cargando" class="suave">Cargando…</p>
+
+  <form id="entrar" hidden>
+    <h1>Iniciar sesión</h1>
+    <label>Correo <input id="correo" type="email" autocomplete="username" required></label>
+    <label>Contraseña <input id="clave" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Entrar</button>
+  </form>
+
+  <section id="consentir" hidden>
+    <h1>Autorizar conector</h1>
+    <p><strong id="cliente"></strong> quiere acceder a tu segundo cerebro.</p>
+    <p class="suave">Volverá a: <strong id="destino"></strong></p>
+    <p class="suave">Alcances pedidos:</p>
+    <ul id="alcances"></ul>
+    <div class="fila">
+      <button id="aprobar" type="button">Aprobar</button>
+      <button id="rechazar" type="button" class="sec">Rechazar</button>
+    </div>
+  </section>
+
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+
+<!-- Versión fija con SRI. La URL y la clave publicable van en el navegador por diseño: la protección real es la contraseña,
+     el consentimiento y el guardia de la puerta en la base. -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"
+        integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const URL_PROYECTO = 'https://dbumicxdpoqrzmiyvlbr.supabase.co';
+  const CLAVE_PUBLICABLE = 'sb_publishable_HC7sS7F7OEkWNW7YwLzRig_lz87PupQ';
+  const sb = window.supabase.createClient(URL_PROYECTO, CLAVE_PUBLICABLE);
+  const $ = (id) => document.getElementById(id);
+  const id = new URLSearchParams(location.search).get('authorization_id');
+
+  function ver(cual) {
+    for (const k of ['cargando', 'entrar', 'consentir']) $(k).hidden = k !== cual;
+  }
+  function fallo(msg) {
+    ver(null);
+    $('error').textContent = msg;
+    $('error').hidden = false;
+  }
+  function ir(url) {
+    // Solo se sigue la dirección que devuelve Supabase Auth (el redirect_uri ya fue validado contra el cliente registrado).
+    location.href = url;
+  }
+
+  async function mostrar() {
+    $('error').hidden = true;
+    if (!id) return fallo('Falta authorization_id en la dirección. Vuelve a conectar desde Claude.');
+    const { data: sesion } = await sb.auth.getSession();
+    if (!sesion.session) return ver('entrar');
+    ver('cargando');
+    const { data, error } = await sb.auth.oauth.getAuthorizationDetails(id);
+    if (error) return fallo('No se pudo leer la solicitud: ' + error.message);
+    if (!data.authorization_id) return ir(data.redirect_url); // ya estaba decidida
+    $('cliente').textContent = (data.client && data.client.name) || 'Una aplicación';
+    let host = data.redirect_uri || '';
+    try { host = new URL(host).host || host; } catch (_) {}
+    $('destino').textContent = host;
+    $('alcances').replaceChildren(...String(data.scope || '').split(/\s+/).filter(Boolean).map((s) => {
+      const li = document.createElement('li'); li.textContent = s; return li;
+    }));
+    ver('consentir');
+  }
+
+  $('entrar').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.signInWithPassword({ email: $('correo').value.trim(), password: $('clave').value });
+    $('clave').value = '';
+    if (error) { $('error').textContent = 'No se pudo iniciar sesión.'; $('error').hidden = false; return; }
+    mostrar();
+  });
+
+  async function decidir(aprobar) {
+    $('aprobar').disabled = $('rechazar').disabled = true;
+    const op = aprobar ? sb.auth.oauth.approveAuthorization(id) : sb.auth.oauth.denyAuthorization(id);
+    const { data, error } = await op;
+    if (error) { $('aprobar').disabled = $('rechazar').disabled = false; return fallo('No se pudo registrar la decisión: ' + error.message); }
+    ir(data.redirect_url);
+  }
+  $('aprobar').addEventListener('click', () => decidir(true));
+  $('rechazar').addEventListener('click', () => decidir(false));
+
+  mostrar();
+})();
+</script>
+</body>
+</html>

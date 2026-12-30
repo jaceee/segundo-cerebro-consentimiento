@@ -1,0 +1,23 @@
+name: Revisar
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  revisar:
+    name: Revisar
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Instalar just
+        run: npm install -g rust-just@$(cat .just-version)
+      - name: Revisar
+        run: just revisar

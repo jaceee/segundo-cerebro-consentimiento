@@ -1,0 +1,36 @@
+# Cabecera del PR contra la base y secretos a la vista. El mismo flujo en todos los repos.
+# Spec: spec:segundo-cerebro-supabase:revision-lo-mecanico-automatico. Va aparte para que corregir el cuerpo
+# (vuelve a correr solo) no repita las demás pruebas.
+name: Cabecera del PR
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  id-token: write  # solo deja pedir el token de identidad de la corrida; no da escritura
+
+concurrency:
+  group: cabecera-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cabecera:
+    name: Validar cabecera
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Instalar just
+        run: npm install -g rust-just@$(cat .just-version)
+      - name: cabecera
+        env:
+          CUERPO: ${{ github.event.pull_request.body }}
+        run: just _cabecera
+      - name: secretos
+        if: ${{ !cancelled() }}
+        run: just secretos

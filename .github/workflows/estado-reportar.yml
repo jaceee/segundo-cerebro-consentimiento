@@ -1,0 +1,65 @@
+name: Reportar estado
+
+# Reporta a estado el resultado de los flujos de main por la función edge estado-reportar, con el token de identidad de la
+# corrida: sin secretos, sin checkout y sin acciones de terceros. Corre con workflow_run, así que GitHub usa siempre la
+# definición de este archivo en main. Igual en todos los repos salvo la lista `workflows:`.
+# Spec: spec:segundo-cerebro-supabase:estado-alertas (parte B).
+on:
+  workflow_run:
+    workflows:
+      - Revisar
+    types: [completed]
+
+permissions:
+  id-token: write  # solo deja pedir el token de identidad de la corrida; no da escritura
+
+jobs:
+  reportar:
+    name: Reportar la corrida
+    # Solo la rama por defecto, eventos que no son de PR y corridas de este repo (no de un fork).
+    if: >-
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["push","schedule","workflow_dispatch","workflow_run"]'), github.event.workflow_run.event)
+    # La cola va en el job y no en el flujo: así una corrida que se salta no desplaza a una de main que espera turno.
+    concurrency:
+      group: estado-reportar-${{ github.event.workflow_run.workflow_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Reportar a estado-reportar
+        env:
+          # Todo lo que viene de la corrida entra por variables de entorno, nunca interpolado en el script.
+          WR_NOMBRE: ${{ github.event.workflow_run.name }}
+          WR_RAMA: ${{ github.event.workflow_run.head_branch }}
+          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WR_EVENTO: ${{ github.event.workflow_run.event }}
+          WR_ID: ${{ github.event.workflow_run.id }}
+          WR_MOMENTO: ${{ github.event.workflow_run.updated_at }}
+          AUDIENCIA: segundo-cerebro-estado-reportar
+          FUNCION: https://dbumicxdpoqrzmiyvlbr.supabase.co/functions/v1/estado-reportar
+        run: |
+          set -u -o pipefail
+          cuerpo=$(jq -nc --arg workflow "$WR_NOMBRE" --arg rama "$WR_RAMA" --arg conclusion "$WR_CONCLUSION" \
+            --arg evento "$WR_EVENTO" --argjson run_id "$WR_ID" --arg momento "$WR_MOMENTO" \
+            '{workflow: $workflow, rama: $rama, conclusion: $conclusion, evento: $evento, run_id: $run_id, momento: $momento}')
+          respuesta=$(mktemp)
+          # Un intento y tres reintentos ante un 5xx o una falla de red (código 000). El token no se imprime.
+          for intento in 1 2 3 4; do
+            codigo=000
+            token=$(curl -sS --fail --max-time 15 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCIA" | jq -er .value) || token=""
+            if [ -n "$token" ]; then
+              codigo=$(curl -sS --max-time 30 -o "$respuesta" -w '%{http_code}' -H "Authorization: Bearer $token" \
+                -H 'Content-Type: application/json' --data-binary "$cuerpo" "$FUNCION") || codigo=000
+            fi
+            case $codigo in
+              200) echo "estado-reportar: $(head -c 300 "$respuesta")"; exit 0 ;;
+              000 | 5??) echo "Intento $intento de 4 sin éxito (código $codigo)." ;;
+              *) echo "::error::estado-reportar respondió $codigo: $(head -c 300 "$respuesta" | tr '\r\n' '  ')"; exit 1 ;;
+            esac
+            if [ "$intento" -lt 4 ]; then sleep $((intento * 10)); fi
+          done
+          echo "::error::No se pudo reportar tras 4 intentos (último código $codigo)."
+          exit 1

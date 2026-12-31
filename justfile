@@ -9,8 +9,8 @@ default:
 preparar: _python _git
     python3 -I -B revisar/revisar_pr.py secretos --preparar
 
-# Lo que hay que pasar antes de abrir o actualizar un PR
-revisar: (probar "todo") secretos _cabecera
+# Lo que hay que pasar antes de abrir o actualizar un PR; instala antes lo que falte
+revisar: preparar (probar "todo") secretos _cabecera
 
 # Sintaxis de los scripts, librerías fijas con su huella y ninguna clave privada, con o sin «todo»
 probar alcance="": (_alcance alcance) _node
